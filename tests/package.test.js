@@ -9,7 +9,7 @@ const root = path.resolve(__dirname, "..");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
 
 assert.equal(manifest.manifest_version, 3);
-assert.equal(manifest.version, "2.2.0");
+assert.equal(manifest.version, "2.2.1");
 assert.deepEqual(manifest.host_permissions, ["https://lms.cu.ac.kr/*"]);
 assert.equal(manifest.permissions.includes("notifications"), true);
 assert.equal(manifest.permissions.includes("nativeMessaging"), true);
@@ -62,6 +62,8 @@ const installerSource = fs.readFileSync(path.join(root, "네이티브경고창_�
 assert.match(installerSource, new RegExp(extensionId));
 assert.match(installerSource, /LOCALAPPDATA/);
 assert.match(installerSource, /ConvertTo-Json/);
+assert.match(installerSource, /SgangLectureAlarmRepair/);
+assert.match(installerSource, /\[switch\]\$Repair/);
 
 for (const file of [
   "manifest.json",

@@ -1,9 +1,13 @@
+param(
+  [switch]$Repair
+)
+
 $ErrorActionPreference = "Stop"
 
 $extensionId = "jepclmecfaamkahjphldfbigcjmjdbbd"
 $legacyExtensionId = "epheohlpmojoaaifihkfgnhlgiehlnie"
 $hostName = "com.sgang.lecture_alarm"
-$hostVersion = "2.2.0"
+$hostVersion = "2.2.1"
 $sourcePath = Join-Path $PSScriptRoot "native_host\Program.cs"
 $installDirectory = Join-Path $env:LOCALAPPDATA "SgangLectureAlarm"
 $hostExePath = Join-Path $installDirectory "SgangLectureAlarmHost-$hostVersion.exe"
@@ -11,6 +15,8 @@ $nativeManifestPath = Join-Path $installDirectory "$hostName.json"
 $compilerPath = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 $nativeHostKey = "HKCU:\Software\Google\Chrome\NativeMessagingHosts\$hostName"
 $oldRunKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+$repairRunName = "SgangLectureAlarmRepair"
+$powerShellPath = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
 
 if (-not (Test-Path -LiteralPath $sourcePath)) {
   throw "네이티브 경고창 소스 파일을 찾을 수 없습니다: $sourcePath"
@@ -24,19 +30,26 @@ if (-not (Test-Path -LiteralPath $compilerPath)) {
 
 New-Item -ItemType Directory -Path $installDirectory -Force | Out-Null
 
-if (Test-Path -LiteralPath $hostExePath) {
-  Remove-Item -LiteralPath $hostExePath -Force
+$needsCompile = -not (Test-Path -LiteralPath $hostExePath)
+if (-not $needsCompile) {
+  $needsCompile = (Get-Item -LiteralPath $sourcePath).LastWriteTimeUtc -gt (Get-Item -LiteralPath $hostExePath).LastWriteTimeUtc
 }
 
-& $compilerPath `
-  /nologo `
-  /target:winexe `
-  "/out:$hostExePath" `
-  /reference:System.Web.Extensions.dll `
-  $sourcePath
+if ($needsCompile) {
+  if (Test-Path -LiteralPath $hostExePath) {
+    Remove-Item -LiteralPath $hostExePath -Force
+  }
 
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $hostExePath)) {
-  throw "Windows 경고창 프로그램 컴파일에 실패했습니다."
+  & $compilerPath `
+    /nologo `
+    /target:winexe `
+    "/out:$hostExePath" `
+    /reference:System.Web.Extensions.dll `
+    $sourcePath
+
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $hostExePath)) {
+    throw "Windows 경고창 프로그램 컴파일에 실패했습니다."
+  }
 }
 
 $nativeManifest = [ordered]@{
@@ -63,5 +76,10 @@ if (Get-ItemProperty -Path $oldRunKey -Name "SgangLectureAlarm" -ErrorAction Sil
   Remove-ItemProperty -Path $oldRunKey -Name "SgangLectureAlarm"
 }
 
-Write-Output "Windows 네이티브 경고창 설치 완료"
-Write-Output "확장 프로그램 ID: $extensionId"
+$repairCommand = '"{0}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{1}" -Repair' -f $powerShellPath, $PSCommandPath
+New-ItemProperty -Path $oldRunKey -Name $repairRunName -Value $repairCommand -PropertyType String -Force | Out-Null
+
+if (-not $Repair) {
+  Write-Output "Windows 네이티브 경고창 설치 완료"
+  Write-Output "확장 프로그램 ID: $extensionId"
+}
