@@ -8,6 +8,250 @@ const NATIVE_HOST_NAME = "com.sgang.lecture_alarm";
 const ICON_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAAHYcAAB2HAY/l8WUAAADXSURBVFhH7Y9BDoMwDAT5QY/9AxL/P/KJ/gfEAakaYnsdklKqRppLiMfD8HiOy5UMvPg09wqYXrMMZy2kAMoz0EXCAAproFMOoOgMdIcBFLSAO8wADhLv8C3hrkMAB9TFPJy1IuSAmkNHGMCHvQLeI6QARVh67838A+QARUaUmUMAH5SEvLeoCvAiIhn5vYBdyjuLaPmGFNDq0Pu9AYxodazlYUAv3IBMhPeXFtxVDFAiePi9BHe4AdkIfiN0SwFKhAKdqYCzEXQRKWCHcg/OWqQCenB5wAq0419vPn1kcQAAAABJRU5ErkJggg==";
 
 const tabStates = new Map();
+const RUNNER_STORAGE_KEY = "continuous-lecture-runner";
+const MAIN_URL = "https://lms.cu.ac.kr/ilos/main/main_form.acl";
+const ONLINE_LIST_URL = "https://lms.cu.ac.kr/ilos/st/course/online_list_form.acl";
+
+function emptyRunner() {
+  return {
+    active: false,
+    runId: "",
+    tabId: null,
+    phase: "idle",
+    statusText: "연속 수강 대기 중",
+    courses: [],
+    courseIndex: 0,
+    queue: [],
+    target: null,
+    excludedLessonId: "",
+    preferredCourseKey: "",
+    updatedAt: Date.now()
+  };
+}
+
+async function loadRunner() {
+  const stored = await chrome.storage.session.get(RUNNER_STORAGE_KEY);
+  return { ...emptyRunner(), ...(stored[RUNNER_STORAGE_KEY] || {}) };
+}
+
+async function saveRunner(runner) {
+  runner.updatedAt = Date.now();
+  await chrome.storage.session.set({ [RUNNER_STORAGE_KEY]: runner });
+  return runner;
+}
+
+async function stopRunner(statusText = "연속 수강을 중지했습니다.") {
+  const runner = await loadRunner();
+  runner.active = false;
+  runner.phase = "stopped";
+  runner.statusText = statusText;
+  return saveRunner(runner);
+}
+
+function runnerPath(url) {
+  try {
+    return new URL(url).pathname;
+  } catch (_) {
+    return "";
+  }
+}
+
+function sendTabMessage(tabId, message, options) {
+  return new Promise((resolve) => {
+    chrome.tabs.sendMessage(tabId, message, options || {}, (response) => {
+      if (chrome.runtime.lastError) {
+        resolve({ ok: false, error: chrome.runtime.lastError.message });
+        return;
+      }
+      resolve(response || { ok: false, error: "LMS 화면 응답이 없습니다." });
+    });
+  });
+}
+
+async function setRunnerError(runner, error) {
+  runner.active = false;
+  runner.phase = "error";
+  runner.statusText = `연속 수강 오류: ${error || "알 수 없는 오류"}`;
+  return saveRunner(runner);
+}
+
+async function beginContinuousScan(tabId, options = {}) {
+  const previous = await loadRunner();
+  const afterCompletion = Boolean(options.afterCompletion);
+  const runner = {
+    ...emptyRunner(),
+    active: true,
+    runId: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    tabId,
+    phase: "collect-courses",
+    statusText: afterCompletion
+      ? "다음 미수강 강의를 다시 찾는 중…"
+      : "전체 과목에서 미수강 강의를 찾는 중…",
+    excludedLessonId: afterCompletion ? String(previous.target?.id || "") : "",
+    preferredCourseKey: afterCompletion ? String(previous.target?.courseKey || "") : ""
+  };
+  await saveRunner(runner);
+  await chrome.tabs.update(tabId, { url: MAIN_URL });
+  return runner;
+}
+
+function lecturePriority(runner, left, right) {
+  const leftPreferred = left.courseKey === runner.preferredCourseKey ? 0 : 1;
+  const rightPreferred = right.courseKey === runner.preferredCourseKey ? 0 : 1;
+  if (leftPreferred !== rightPreferred) {
+    return leftPreferred - rightPreferred;
+  }
+  const leftDeadline = String(left.deadline || "999999999999");
+  const rightDeadline = String(right.deadline || "999999999999");
+  if (leftDeadline !== rightDeadline) {
+    return leftDeadline.localeCompare(rightDeadline);
+  }
+  return String(left.id || "").localeCompare(String(right.id || ""));
+}
+
+async function finishCourseScan(runner) {
+  const unique = new Map();
+  for (const lesson of runner.queue) {
+    if (lesson?.id && lesson.id !== runner.excludedLessonId) {
+      unique.set(lesson.id, lesson);
+    }
+  }
+  runner.queue = Array.from(unique.values()).sort((a, b) => lecturePriority(runner, a, b));
+
+  if (runner.queue.length === 0) {
+    runner.active = false;
+    runner.phase = "empty";
+    runner.target = null;
+    runner.statusText = "현재 남아 있는 미수강 강의가 없습니다.";
+    await saveRunner(runner);
+    return;
+  }
+
+  runner.target = runner.queue[0];
+  runner.phase = "play-main";
+  runner.statusText = `${runner.target.courseName} · ${runner.target.title} 여는 중…`;
+  await saveRunner(runner);
+  await chrome.tabs.update(runner.tabId, { url: MAIN_URL });
+}
+
+async function openRunnerCourse(runner, course, nextPhase) {
+  runner.phase = nextPhase;
+  runner.statusText = `${course.name || course.courseName} 과목 확인 중…`;
+  await saveRunner(runner);
+  const response = await sendTabMessage(runner.tabId, {
+    type: "NAV_OPEN_COURSE",
+    courseKey: course.key || course.courseKey
+  });
+  if (!response.ok) {
+    await setRunnerError(runner, response.error);
+  }
+}
+
+async function resumeRunner(tabId, url) {
+  let runner = await loadRunner();
+  if (!runner.active || runner.tabId !== tabId) {
+    return;
+  }
+
+  const path = runnerPath(url);
+  if (runner.phase === "collect-courses") {
+    if (path !== "/ilos/main/main_form.acl") {
+      await chrome.tabs.update(tabId, { url: MAIN_URL });
+      return;
+    }
+    const response = await sendTabMessage(tabId, { type: "NAV_GET_COURSES" });
+    const currentRunner = await loadRunner();
+    if (!currentRunner.active || currentRunner.runId !== runner.runId) {
+      return;
+    }
+    if (!response.ok) {
+      await setRunnerError(runner, response.error);
+      return;
+    }
+    runner.courses = Array.isArray(response.courses) ? response.courses : [];
+    runner.courseIndex = 0;
+    runner.queue = [];
+    if (runner.courses.length === 0) {
+      await setRunnerError(runner, "로그인된 수강 과목을 찾을 수 없습니다.");
+      return;
+    }
+    runner.phase = "scan-main";
+    await saveRunner(runner);
+  }
+
+  if (runner.phase === "scan-main" && path === "/ilos/main/main_form.acl") {
+    const course = runner.courses[runner.courseIndex];
+    if (!course) {
+      await finishCourseScan(runner);
+      return;
+    }
+    await openRunnerCourse(runner, course, "scan-submain");
+    return;
+  }
+
+  if (runner.phase === "scan-submain" && path === "/ilos/st/course/submain_form.acl") {
+    runner.phase = "scan-online";
+    await saveRunner(runner);
+    await chrome.tabs.update(tabId, { url: ONLINE_LIST_URL });
+    return;
+  }
+
+  if (runner.phase === "scan-online" && path === "/ilos/st/course/online_list_form.acl") {
+    const course = runner.courses[runner.courseIndex];
+    const response = await sendTabMessage(tabId, { type: "NAV_SCAN_COURSE", course });
+    const currentRunner = await loadRunner();
+    if (!currentRunner.active || currentRunner.runId !== runner.runId) {
+      return;
+    }
+    if (!response.ok) {
+      await setRunnerError(runner, response.error);
+      return;
+    }
+    runner.queue.push(...(Array.isArray(response.lessons) ? response.lessons : []));
+    runner.courseIndex += 1;
+    runner.statusText = `과목 ${runner.courseIndex}/${runner.courses.length} 확인 완료`;
+    if (runner.courseIndex >= runner.courses.length) {
+      await finishCourseScan(runner);
+      return;
+    }
+    runner.phase = "scan-main";
+    await saveRunner(runner);
+    await chrome.tabs.update(tabId, { url: MAIN_URL });
+    return;
+  }
+
+  if (runner.phase === "play-main" && path === "/ilos/main/main_form.acl") {
+    await openRunnerCourse(runner, runner.target, "play-submain");
+    return;
+  }
+
+  if (runner.phase === "play-submain" && path === "/ilos/st/course/submain_form.acl") {
+    runner.phase = "play-online";
+    await saveRunner(runner);
+    await chrome.tabs.update(tabId, { url: ONLINE_LIST_URL });
+    return;
+  }
+
+  if (runner.phase === "play-online" && path === "/ilos/st/course/online_list_form.acl") {
+    runner.phase = "opening-player";
+    runner.statusText = `${runner.target.title} 실행 중…`;
+    await saveRunner(runner);
+    const response = await sendTabMessage(tabId, { type: "NAV_OPEN_LESSON", target: runner.target });
+    if (!response.ok) {
+      await setRunnerError(runner, response.error);
+    }
+    return;
+  }
+
+  if (
+    (runner.phase === "opening-player" || runner.phase === "playing") &&
+    path === "/ilos/st/course/online_view_form.acl"
+  ) {
+    runner.phase = "playing";
+    runner.statusText = `${runner.target.courseName} · ${runner.target.title} 자동 재생 시도 중`;
+    await saveRunner(runner);
+  }
+}
 
 function newState() {
   return {
@@ -61,7 +305,7 @@ async function injectIntoOpenLmsTabs() {
     }
     await chrome.scripting.executeScript({
       target: { tabId: tab.id, allFrames: true },
-      files: ["logic.js", "content.js"]
+      files: ["logic.js", "navigator.js", "content.js"]
     }).catch(() => {});
   }
 }
@@ -236,8 +480,20 @@ async function handleDone(tabId, message) {
   await chrome.alarms.clear(completionAlarmName(tabId)).catch(() => {});
   await saveState(tabId, state);
   await setBadge(tabId, state);
+  const runner = await loadRunner();
+  const continuing = runner.active && runner.tabId === tabId && runner.phase === "playing";
   const reason = String(message.reason || "");
-  await deliverAlert(tabId, state, reason);
+  const alertReason = continuing
+    ? `${reason || "강의 재생이 완료되었습니다."}\n\n확인을 누르면 다음 미수강 강의를 찾습니다.`
+    : reason;
+  await deliverAlert(tabId, state, alertReason);
+  if (continuing) {
+    const finish = await sendTabMessage(tabId, { type: "NAV_FINISH_ATTENDANCE" });
+    if (finish.clicked) {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+    }
+    await beginContinuousScan(tabId, { afterCompletion: true });
+  }
   return state;
 }
 
@@ -260,6 +516,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return;
     }
 
+    if (message.type === "START_CONTINUOUS") {
+      if (!Number.isInteger(tabId)) {
+        sendResponse({ ok: false, error: "LMS 탭을 찾을 수 없습니다." });
+        return;
+      }
+      sendResponse({ ok: true, runner: await beginContinuousScan(tabId) });
+      return;
+    }
+
+    if (message.type === "STOP_CONTINUOUS") {
+      sendResponse({ ok: true, runner: await stopRunner() });
+      return;
+    }
+
     if (message.type === "SET_SETTINGS") {
       const current = await getSettings();
       const next = {
@@ -276,7 +546,33 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     if (message.type === "PAGE_READY" && message.topFrame) {
-      sendResponse({ ok: true, state: await handlePageReady(tabId, message) });
+      const state = await handlePageReady(tabId, message);
+      sendResponse({ ok: true, state });
+      void resumeRunner(tabId, message.url || sender.tab?.url || "");
+      return;
+    }
+
+    if (message.type === "MEDIA_AVAILABLE") {
+      const runner = await loadRunner();
+      if (
+        runner.active &&
+        runner.tabId === tabId &&
+        (runner.phase === "opening-player" || runner.phase === "playing")
+      ) {
+        chrome.tabs.sendMessage(
+          tabId,
+          { type: "TRY_PLAY_MEDIA" },
+          { frameId: sender.frameId },
+          (response) => {
+            void chrome.runtime.lastError;
+            if (response?.blocked > 0 && response.played === 0) {
+              runner.statusText = "자동 재생이 막혔습니다. 재생 버튼을 한 번 눌러 주세요.";
+              void saveRunner(runner);
+            }
+          }
+        );
+      }
+      sendResponse({ ok: true });
       return;
     }
 
@@ -293,7 +589,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.type === "GET_STATUS") {
       const state = await getState(tabId);
       const permission = await chrome.notifications.getPermissionLevel();
-      sendResponse({ ok: true, state, permission });
+      const runner = await loadRunner();
+      sendResponse({
+        ok: true,
+        state,
+        permission,
+        runner: runner.tabId === tabId ? runner : emptyRunner()
+      });
       return;
     }
 
@@ -354,6 +656,10 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
+  const runner = await loadRunner();
+  if (runner.tabId === tabId) {
+    await stopRunner("연속 수강 탭이 닫혀 중지했습니다.");
+  }
   const state = tabStates.get(tabId) || await getState(tabId);
   const remaining = (Number(state.duration) || 0) - (Number(state.currentTime) || 0);
   if (!state.done && state.currentTime >= 1 && state.duration >= 2 && remaining <= 5) {

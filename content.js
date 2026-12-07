@@ -60,6 +60,7 @@
     safeSend({
       type: "PAGE_READY",
       topFrame: true,
+      url: location.href,
       title: cleanTitle(document.title),
       lectureTitle: findLectureTitle()
     });
@@ -144,6 +145,7 @@
     }
     attachedMedia.add(media);
     trackedMedia.add(media);
+    safeSend({ type: "MEDIA_AVAILABLE" });
 
     media.addEventListener("loadedmetadata", () => {
       reportMedia(media, true);
@@ -311,6 +313,30 @@
       }
     }, 1000);
   }
+
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message.type !== "TRY_PLAY_MEDIA") {
+      return false;
+    }
+
+    void (async () => {
+      let played = 0;
+      let blocked = 0;
+      for (const media of trackedMedia) {
+        if (!media.isConnected || media.ended) {
+          continue;
+        }
+        try {
+          await media.play();
+          played += 1;
+        } catch (_) {
+          blocked += 1;
+        }
+      }
+      sendResponse({ ok: true, played, blocked });
+    })();
+    return true;
+  });
 
   window.addEventListener("pagehide", () => {
     for (const media of trackedMedia) {

@@ -8,7 +8,10 @@ const {
   hashText,
   cleanTitle,
   isProgressComplete,
-  isCountdownComplete
+  isCountdownComplete,
+  parseCompletionCount,
+  parsePercent,
+  isLectureIncomplete
 } = require("../logic.js");
 
 assert.equal(clockToSeconds("25:03"), 1503);
@@ -33,5 +36,12 @@ assert.equal(isProgressComplete(null, 1500, 1500), false);
 assert.equal(isCountdownComplete({ seconds: 1, decreased: true, notified: false }, 0), true);
 assert.equal(isCountdownComplete({ seconds: 0, decreased: false, notified: false }, 0), false);
 assert.equal(isCountdownComplete({ seconds: 1, decreased: true, notified: true }, 0), false);
+assert.deepEqual(parseCompletionCount(" 2/3 "), { current: 2, total: 3 });
+assert.equal(parseCompletionCount("완료"), null);
+assert.equal(parsePercent("진도 87.5%"), 87.5);
+assert.equal(parsePercent("진도 없음"), null);
+assert.equal(isLectureIncomplete(99, "202612142359", "202612071200"), true);
+assert.equal(isLectureIncomplete(100, "202612142359", "202612071200"), false);
+assert.equal(isLectureIncomplete(20, "202612012359", "202612071200"), false);
 
 console.log("logic tests: all passed");

@@ -10,11 +10,14 @@ const elements = {
   timeText: document.querySelector("#time-text"),
   percentText: document.querySelector("#percent-text"),
   enabledToggle: document.querySelector("#enabled-toggle"),
+  autoStatus: document.querySelector("#auto-status"),
+  autoButton: document.querySelector("#auto-button"),
   testButton: document.querySelector("#test-button"),
   hint: document.querySelector("#hint")
 };
 
 let activeTabId = null;
+let runnerActive = false;
 
 function sendMessage(message) {
   return new Promise((resolve) => {
@@ -42,6 +45,13 @@ function renderState(state, permission) {
   }
 }
 
+function renderRunner(runner) {
+  runnerActive = Boolean(runner?.active);
+  elements.autoStatus.textContent = runner?.statusText || "미수강 강의를 자동으로 찾아 재생합니다.";
+  elements.autoButton.textContent = runnerActive ? "연속 수강 중지" : "연속 수강 시작";
+  elements.autoButton.classList.toggle("danger", runnerActive);
+}
+
 async function refreshStatus() {
   if (!Number.isInteger(activeTabId)) {
     return;
@@ -49,6 +59,7 @@ async function refreshStatus() {
   const response = await sendMessage({ type: "GET_STATUS", tabId: activeTabId });
   if (response.ok) {
     renderState(response.state, response.permission);
+    renderRunner(response.runner);
   }
 }
 
@@ -82,6 +93,23 @@ async function initialize() {
 }
 
 elements.enabledToggle.addEventListener("change", saveSettings);
+elements.autoButton.addEventListener("click", async () => {
+  if (!Number.isInteger(activeTabId)) {
+    return;
+  }
+  elements.autoButton.disabled = true;
+  elements.autoButton.textContent = runnerActive ? "중지 중…" : "전체 과목 확인 중…";
+  const response = await sendMessage({
+    type: runnerActive ? "STOP_CONTINUOUS" : "START_CONTINUOUS",
+    tabId: activeTabId
+  });
+  if (response.ok) {
+    renderRunner(response.runner);
+  } else {
+    elements.autoStatus.textContent = response.error || "연속 수강을 시작하지 못했습니다.";
+  }
+  elements.autoButton.disabled = false;
+});
 elements.testButton.addEventListener("click", async () => {
   if (!Number.isInteger(activeTabId)) {
     return;

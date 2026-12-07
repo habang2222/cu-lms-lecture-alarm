@@ -9,7 +9,7 @@ const root = path.resolve(__dirname, "..");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
 
 assert.equal(manifest.manifest_version, 3);
-assert.equal(manifest.version, "2.2.1");
+assert.equal(manifest.version, "2.3.0");
 assert.deepEqual(manifest.host_permissions, ["https://lms.cu.ac.kr/*"]);
 assert.equal(manifest.permissions.includes("notifications"), true);
 assert.equal(manifest.permissions.includes("nativeMessaging"), true);
@@ -18,6 +18,7 @@ assert.equal(manifest.permissions.includes("scripting"), true);
 assert.equal(manifest.permissions.includes("tts"), false);
 assert.equal(manifest.content_scripts[0].all_frames, true);
 assert.deepEqual(manifest.content_scripts[0].matches, ["https://lms.cu.ac.kr/*"]);
+assert.equal(manifest.content_scripts[0].js.includes("navigator.js"), true);
 
 const referencedFiles = [
   manifest.background.service_worker,
@@ -29,7 +30,7 @@ for (const file of referencedFiles) {
   assert.equal(fs.existsSync(path.join(root, file)), true, `missing: ${file}`);
 }
 
-const sourceFiles = ["background.js", "content.js", "popup.js", "logic.js"];
+const sourceFiles = ["background.js", "content.js", "navigator.js", "popup.js", "logic.js"];
 for (const file of sourceFiles) {
   const source = fs.readFileSync(path.join(root, file), "utf8");
   const urls = source.match(/https?:\/\/[^"'\s)]+/g) || [];
@@ -51,6 +52,8 @@ assert.match(backgroundSource, /injectIntoOpenLmsTabs/);
 assert.doesNotMatch(backgroundSource, /127\.0\.0\.1:17891/);
 assert.doesNotMatch(contentSource, /강의 알림 켜짐/);
 assert.match(contentSource, /pagehide/);
+assert.match(backgroundSource, /START_CONTINUOUS/);
+assert.match(backgroundSource, /NAV_SCAN_COURSE/);
 
 const publicKey = Buffer.from(manifest.key, "base64");
 const extensionId = Array.from(crypto.createHash("sha256").update(publicKey).digest().subarray(0, 16))
@@ -69,6 +72,7 @@ for (const file of [
   "manifest.json",
   "background.js",
   "content.js",
+  "navigator.js",
   "네이티브경고창_설치.ps1",
   path.join("native_host", "Program.cs")
 ]) {

@@ -89,6 +89,36 @@
     );
   }
 
+  function parseCompletionCount(value) {
+    const match = String(value || "").match(/(\d+)\s*\/\s*(\d+)/);
+    if (!match) {
+      return null;
+    }
+
+    const current = Number(match[1]);
+    const total = Number(match[2]);
+    if (!Number.isFinite(current) || !Number.isFinite(total)) {
+      return null;
+    }
+    return { current, total };
+  }
+
+  function parsePercent(value) {
+    const match = String(value || "").match(/(\d+(?:\.\d+)?)\s*%/);
+    return match ? Number(match[1]) : null;
+  }
+
+  function isLectureIncomplete(progress, deadline, now) {
+    const percent = Number(progress);
+    if (Number.isFinite(percent) && percent >= 100) {
+      return false;
+    }
+
+    const end = String(deadline || "").replace(/\D/g, "").slice(0, 12);
+    const current = String(now || "").replace(/\D/g, "").slice(0, 12);
+    return !end || !current || end >= current;
+  }
+
   const api = {
     clockToSeconds,
     extractClocks,
@@ -96,7 +126,10 @@
     hashText,
     cleanTitle,
     isProgressComplete,
-    isCountdownComplete
+    isCountdownComplete,
+    parseCompletionCount,
+    parsePercent,
+    isLectureIncomplete
   };
 
   if (typeof module !== "undefined" && module.exports) {
